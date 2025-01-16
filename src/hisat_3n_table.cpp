@@ -21,11 +21,12 @@
 #include <iostream>
 #include <getopt.h>
 #include "position_3n_table.h"
+#include "mmap_io.hpp"
 
 using namespace std;
 
 string alignmentFileName;
-bool standardInMode = false;
+// bool standardInMode = false;
 string refFileName;
 string outputFileName;
 bool uniqueOnly = false;
@@ -73,7 +74,7 @@ static void printHelp(ostream& out) {
     out << "hisat-3n-table developed by Yun (Leo) Zhang" << endl;
     out << "Usage:" << endl
         << "hisat-3n-table [options]* --alignments <alignmentFile> --ref <refFile> --output-name <outputFile> --base-change <char1,char2>" << endl
-        << "  <alignmentFile>           SORTED SAM filename. Please enter '-' for standard input." << endl
+        << "  <alignmentFile>           SORTED SAM filename. Please DO NOT enter '-' for standard input, it is deprecated." << endl
         << "  <refFile>                 reference file (should be FASTA format)." << endl
         << "  <outputFile>              file name to save the 3n table (tsv format). By default, alignments are written to the “standard out” or “stdout” filehandle (i.e. the console)." << endl
         << "  <chr1,chr2>               the char1 is the nucleotide converted from, the char2 is the nucleotide converted to." << endl;
@@ -93,8 +94,10 @@ static void parseOption(int next_option, const char *optarg) {
         case 'a': {
             alignmentFileName = optarg;
             if (alignmentFileName == "-") {
-                standardInMode = true;
-                break;
+                // standardInMode = true;
+                // break;
+                std::cerr << "Error: Please DO NOT enter '-' for standard input, it is deprecated." << std::endl;
+                throw 1;
             }
             if (!fileExist(alignmentFileName)) {
                 cerr << "The alignment file is not exist." << endl;
@@ -254,16 +257,18 @@ int hisat_3n_table()
     // open a output thread
     thread outputThread;
     outputThread = thread(&Positions::outputFunction, positions, outputFileName);
-
     // main function, initially 2 load loadingBlockSize (2,000,000) bp of reference, set reloadPos to 1 loadingBlockSize, then load SAM data.
     // when the samPos larger than the reloadPos load 1 loadingBlockSize bp of reference.
     // when the samChromosome is different to current chromosome, finish all sam position and output all.
+    /*
     ifstream inputFile;
     istream *alignmentFile = &cin;
     if (!standardInMode) {
         inputFile.open(alignmentFileName, ios_base::in);
         alignmentFile = &inputFile;
     }
+    */
+    MappedFile alignmentFile(alignmentFileName);
 
     string* line; // temporary string to get SAM line.
     string samChromosome; // the chromosome name of current SAM line.
@@ -271,9 +276,9 @@ int hisat_3n_table()
     long long int reloadPos; // the position in reference that we need to reload.
     long long int lastPos = 0; // the position on last SAM line. compare lastPos with samPos to make sure the SAM is sorted.
 
-    while (alignmentFile->good()) {
+    while (alignmentFile.good()) {
         positions->getFreeStringPointer(line);
-        if (!getline(*alignmentFile, *line)) {
+        if (!alignmentFile.getline(line)) {
             positions->returnLine(line);
             break;
         }
@@ -283,9 +288,11 @@ int hisat_3n_table()
             continue;
         }
         // limit the linePool size to save memory
+        /*
         while(positions->linePool.size() > 1000 * nThreads) {
             this_thread::sleep_for (std::chrono::microseconds(1));
         }
+        */
         // if the SAM line is empty or unmapped, get the next SAM line.
         if (!getSAMChromosomePos(line, samChromosome, samPos)) {
             positions->returnLine(line);
@@ -322,10 +329,11 @@ int hisat_3n_table()
         lastPos = samPos;
     }
     //}
+    /*
     if (!standardInMode) {
         inputFile.close();
     }
-
+    */
 
     // prepare to close everything.
 

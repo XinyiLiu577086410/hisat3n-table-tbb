@@ -1,0 +1,71 @@
+#include <cassert>
+#include <cstddef>
+#include <functional>
+#include <string>
+#include <utility>
+#include <system_error>
+
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <string.h>
+#include <sys/mman.h>
+
+struct FileFD {
+  FileFD(const std::string &file_path)
+     : fd_(open(file_path.c_str(), O_RDONLY)) 
+  {
+    if (fd_ == -1)
+      throw std::system_error(errno, std::system_category(), "Failed to open file");
+  }
+  ~FileFD() {
+    if (fd_ >= 0)
+      close(fd_);
+  }
+  int get() const { return fd_; }
+private:
+  int fd_ = -1;
+};
+
+struct MappedFile {
+  MappedFile(const std::string &file_path) 
+    : fd_(file_path) 
+  {
+    // Determine the filesize (needed for mmap)
+    struct stat sb;
+    if (fstat(fd_.get(), &sb) == 1)
+      throw std::system_error(errno, std::system_category(), "Failed to read file stats");
+    sz_ = sb.st_size;
+    begin_ = static_cast<char *>(mmap(NULL, sz_, PROT_READ, MAP_PRIVATE, fd_.get(), 0));
+    ptr_ = begin_;
+    if (begin_ == MAP_FAILED)
+      throw std::system_error(errno, std::system_category(), "Failed to map file to memory");
+  }
+  ~MappedFile() {
+    if (begin_ != nullptr)
+      munmap(begin_, sz_);
+  }
+
+
+  bool getline(std::string *line) {
+    int count = sz_ - (ptr_ - begin_);
+    assert(count >= 0);
+    char *end = static_cast<char *>(memchr(ptr_, '\n', size_t(count)));
+    if (end == nullptr)
+      return false;
+    *line = std::string(ptr_, end - ptr_);
+    ptr_ = end + 1;
+    return true;
+  }
+
+  bool good() const {
+    return ptr_ < begin_ + sz_;
+  }
+
+private:
+  FileFD fd_;
+  char  *begin_;
+  size_t sz_;
+  char  *ptr_;
+};
