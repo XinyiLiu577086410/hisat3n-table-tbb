@@ -20,6 +20,7 @@
 #ifndef POSITION_3N_TABLE_H
 #define POSITION_3N_TABLE_H
 
+#include <cstddef>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -198,14 +199,16 @@ public:
     bool working;
     mutex mutex_;
     long long int refCoveredPosition; // this is the last position in reference chromosome we loaded in refPositions.
-    ifstream refFile;
+    MappedFile refFile;
     vector<mutex*> workerLock; // one lock for one worker thread.
     int nThreads = 1;
     ChromosomeFilePositions chromosomePos; // store the chromosome name and it's streamPos. To quickly find new chromosome in file.
     bool addedChrName = false;
     bool removedChrName = false;
 
-    Positions(string inputRefFileName, int inputNThreads, bool inputAddedChrName, bool inputRemovedChrName) {
+    Positions(string inputRefFileName, int inputNThreads, bool inputAddedChrName, bool inputRemovedChrName) 
+    : refFile(inputRefFileName)
+    {
         working = true;
         nThreads = inputNThreads;
         addedChrName = inputAddedChrName;
@@ -213,7 +216,7 @@ public:
         for (int i = 0; i < nThreads; i++) {
             workerLock.push_back(new mutex);
         }
-        refFile.open(inputRefFileName, ios_base::in);
+        // refFile.open(inputRefFileName, ios_base::in);
         LoadChromosomeNamesPos();
     }
 
@@ -269,10 +272,10 @@ public:
     void LoadChromosomeNamesPos() {
         string line;
         while (refFile.good()) {
-            getline(refFile, line);
+            refFile.getline(&line);
             if (line.front() == '>') { // this line is chromosome name
                 chromosome = getChrName(line);
-                streampos currentPos = refFile.tellg();
+                size_t currentPos = refFile.tellg();
                 chromosomePos.append(chromosome, currentPos);
             }
         }
@@ -398,15 +401,15 @@ public:
     void loadNewChromosome(string targetChromosome) {
         refFile.clear();
         // find the start position in file based on chromosome name.
-        streampos startPos = chromosomePos.getChromosomePosInRefFile(targetChromosome);
+        size_t startPos = chromosomePos.getChromosomePosInRefFile(targetChromosome);
         chromosome = targetChromosome;
-        refFile.seekg(startPos, ios::beg);
+        refFile.seekg(startPos);
         refCoveredPosition = 2 * loadingBlockSize;
         string line;
         lastBase = 'X';
         location = 0;
         while (refFile.good()) {
-            getline(refFile, line);
+            refFile.getline(&line);
             if (line.front() == '>') { // this line is chromosome name
                 return; // meet next chromosome, return it.
             } else {
@@ -431,7 +434,7 @@ public:
         refCoveredPosition += loadingBlockSize;
         string line;
         while (refFile.good()) {
-            getline(refFile, line);
+            refFile.getline(&line);
             if (line.front() == '>') { // meet next chromosome, return.
                 return ;
             } else {
