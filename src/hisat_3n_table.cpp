@@ -287,22 +287,25 @@ int hisat_3n_table()
             positions->returnLine(line);
             continue;
         }
+
         // limit the linePool size to save memory
         /*
         while(positions->linePool.size() > 1000 * nThreads) {
             this_thread::sleep_for (std::chrono::microseconds(1));
         }
         */
+        
         // if the SAM line is empty or unmapped, get the next SAM line.
         if (!getSAMChromosomePos(line, samChromosome, samPos)) {
             positions->returnLine(line);
             continue;
         }
+        
         // if the samChromosome is different than current positions' chromosome, finish all SAM line.
         // then load a new reference chromosome.
         if (samChromosome != positions->chromosome) {
             // wait all line is processed
-            while (!positions->linePool.empty() || positions->outputPositionPool.size() > 100000) {
+            while (!positions->linePool.empty() || positions->outputPositionPool.unsafe_size() > 100000) {
                 this_thread::sleep_for (std::chrono::microseconds(1));
             }
             positions->appendingFinished();
@@ -313,7 +316,7 @@ int hisat_3n_table()
         }
         // if the samPos is larger than reloadPos, load 1 loadingBlockSize bp in from reference.
         while (samPos > reloadPos) {
-            while (!positions->linePool.empty() || positions->outputPositionPool.size() > 100000) {
+            while (!positions->linePool.empty() || positions->outputPositionPool.unsafe_size() > 100000) {
                 this_thread::sleep_for (std::chrono::microseconds(1));
             }
             positions->appendingFinished();
@@ -350,7 +353,7 @@ int hisat_3n_table()
         this_thread::sleep_for (std::chrono::microseconds(100));
     }
     // stop all thread and clean
-    while(positions->freeLinePool.popFront(line)) {
+    while(positions->freeLinePool.try_pop(line)) {
         delete line;
     }
     positions->working = false;

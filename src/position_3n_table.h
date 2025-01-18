@@ -20,6 +20,7 @@
 #ifndef POSITION_3N_TABLE_H
 #define POSITION_3N_TABLE_H
 
+#include <cstddef>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -27,6 +28,8 @@
 #include <thread>
 #include <cassert>
 #include "alignment_3n_table.h"
+#include <oneapi/tbb.h>
+
 
 using namespace std;
 
@@ -191,21 +194,23 @@ public:
     string chromosome; // current reference chromosome name.
     long long int location; // current location (position) in reference chromosome.
     char lastBase = 'X'; // the last base of reference line. this is for CG_only mode.
-    SafeQueue<string*> linePool; // pool to store unprocessed SAM line.
-    SafeQueue<string*> freeLinePool; // pool to store free string pointer for SAM line.
-    SafeQueue<Position*> freePositionPool; // pool to store free position pointer for reference position.
-    SafeQueue<Position*> outputPositionPool; // pool to store the reference position which is loaded and ready to output.
+    tbb::concurrent_queue<string*> linePool; // pool to store unprocessed SAM line.
+    tbb::concurrent_queue<string*> freeLinePool; // pool to store free string pointer for SAM line.
+    tbb::concurrent_queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
+    tbb::concurrent_queue<Position*> outputPositionPool; // pool to store the reference position which is loaded and ready to output.
     bool working;
     mutex mutex_;
     long long int refCoveredPosition; // this is the last position in reference chromosome we loaded in refPositions.
-    ifstream refFile;
+    MappedFile refFile;
     vector<mutex*> workerLock; // one lock for one worker thread.
     int nThreads = 1;
     ChromosomeFilePositions chromosomePos; // store the chromosome name and it's streamPos. To quickly find new chromosome in file.
     bool addedChrName = false;
     bool removedChrName = false;
 
-    Positions(string inputRefFileName, int inputNThreads, bool inputAddedChrName, bool inputRemovedChrName) {
+    Positions(string inputRefFileName, int inputNThreads, bool inputAddedChrName, bool inputRemovedChrName) 
+    : refFile(inputRefFileName)
+    {
         working = true;
         nThreads = inputNThreads;
         addedChrName = inputAddedChrName;
@@ -213,7 +218,7 @@ public:
         for (int i = 0; i < nThreads; i++) {
             workerLock.push_back(new mutex);
         }
-        refFile.open(inputRefFileName, ios_base::in);
+        // refFile.open(inputRefFileName, ios_base::in);
         LoadChromosomeNamesPos();
     }
 
@@ -222,7 +227,7 @@ public:
             delete workerLock[i];
         }
         Position* pos;
-        while(freePositionPool.popFront(pos)) {
+        while(freePositionPool.try_pop(pos)) {
             delete pos;
         }
     }
@@ -269,10 +274,10 @@ public:
     void LoadChromosomeNamesPos() {
         string line;
         while (refFile.good()) {
-            getline(refFile, line);
+            refFile.getline(&line);
             if (line.front() == '>') { // this line is chromosome name
                 chromosome = getChrName(line);
-                streampos currentPos = refFile.tellg();
+                size_t currentPos = refFile.tellg();
                 chromosomePos.append(chromosome, currentPos);
             }
         }
@@ -334,7 +339,7 @@ public:
         *out_ << "ref\tpos\tstrand\tconvertedBaseQualities\tconvertedBaseCount\tunconvertedBaseQualities\tunconvertedBaseCount\n";
         Position* pos;
         while (working) {
-            if (outputPositionPool.popFront(pos)) {
+            if (outputPositionPool.try_pop(pos)) {
                 *out_ << pos->chromosome << '\t'
                           << to_string(pos->location) << '\t'
                           << pos->strand << '\t'
@@ -398,15 +403,15 @@ public:
     void loadNewChromosome(string targetChromosome) {
         refFile.clear();
         // find the start position in file based on chromosome name.
-        streampos startPos = chromosomePos.getChromosomePosInRefFile(targetChromosome);
+        size_t startPos = chromosomePos.getChromosomePosInRefFile(targetChromosome);
         chromosome = targetChromosome;
-        refFile.seekg(startPos, ios::beg);
+        refFile.seekg(startPos);
         refCoveredPosition = 2 * loadingBlockSize;
         string line;
         lastBase = 'X';
         location = 0;
         while (refFile.good()) {
-            getline(refFile, line);
+            refFile.getline(&line);
             if (line.front() == '>') { // this line is chromosome name
                 return; // meet next chromosome, return it.
             } else {
@@ -431,7 +436,7 @@ public:
         refCoveredPosition += loadingBlockSize;
         string line;
         while (refFile.good()) {
-            getline(refFile, line);
+            refFile.getline(&line);
             if (line.front() == '>') { // meet next chromosome, return.
                 return ;
             } else {
@@ -483,7 +488,7 @@ public:
      * get a string pointer from freeLinePool, if freeLinePool is empty, make a new string pointer.
      */
     void getFreeStringPointer(string*& newLine) {
-        if (freeLinePool.popFront(newLine)) {
+        if (freeLinePool.try_pop(newLine)) {
             return;
         } else {
             newLine = new string();
@@ -494,10 +499,7 @@ public:
      * get a Position pointer from freePositionPool, if freePositionPool is empty, make a new Position pointer.
      */
     void getFreePosition(Position*& newPosition) {
-        while (outputPositionPool.size() >= 10000) {
-            this_thread::sleep_for (std::chrono::microseconds(1));
-        }
-        if (freePositionPool.popFront(newPosition)) {
+        if (freePositionPool.try_pop(newPosition)) {
             return;
         } else {
             newPosition = new Position();
@@ -530,9 +532,9 @@ public:
 
         while (working) {
             workerLock[threadID]->lock();
-            if(!linePool.popFront(line)) {
+            if(!linePool.try_pop(line)) {
                 workerLock[threadID]->unlock();
-                this_thread::sleep_for (std::chrono::nanoseconds(1));
+                this_thread::sleep_for (std::chrono::nanoseconds(200));
                 continue;
             }
             while (refPositions.empty()) {

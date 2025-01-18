@@ -1,3 +1,4 @@
+#pragma once
 #include <cassert>
 #include <cstddef>
 #include <functional>
@@ -44,6 +45,7 @@ struct MappedFile {
     if (begin_ == MAP_FAILED)
       throw std::system_error(errno, std::system_category(), "Failed to map file to memory");
   }
+  
   ~MappedFile() {
     if (begin_ != nullptr)
       munmap(begin_, sz_);
@@ -63,6 +65,20 @@ struct MappedFile {
 
   bool good() const {
     return ptr_ < begin_ + sz_;
+  }
+
+  size_t tellg() const {
+    return ptr_ - begin_;
+  }
+
+  void seekg(size_t pos) {
+    ptr_ = begin_ + pos;
+    if (ptr_ > begin_ + sz_)
+      throw std::system_error(EINVAL, std::system_category(), "Seek position out of bounds");
+  }
+
+  void clear() {
+    return;
   }
 
 private:

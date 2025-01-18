@@ -20,9 +20,11 @@
 #ifndef UTILITY_3N_TABLE_H
 #define UTILITY_3N_TABLE_H
 
+#include <cstddef>
 #include <mutex>
 #include <queue>
 #include <algorithm>
+#include "mmap_io.hpp"
 
 using namespace std;
 
@@ -259,8 +261,8 @@ public:
 class ChromosomeFilePosition {
 public:
     string chromosome;
-    streampos linePos;
-    ChromosomeFilePosition(string inputChromosome, streampos inputPos) {
+    size_t linePos;
+    ChromosomeFilePosition(string inputChromosome, size_t inputPos) {
         chromosome = inputChromosome;
         linePos = inputPos;
     }
@@ -280,7 +282,7 @@ public:
     /**
      * input the chromosome name and it's streamPos, if it is not in pos, add it.
      */
-    void append (string &chromosome, streampos& linePos) {
+    void append (string &chromosome, size_t& linePos) {
         pos.push_back(ChromosomeFilePosition(chromosome, linePos));
     }
 
@@ -309,7 +311,7 @@ public:
     /**
      * given targetChromosome name, return its streampos
      */
-    streampos getChromosomePosInRefFile(string &targetChromosome)
+    size_t getChromosomePosInRefFile(string &targetChromosome)
     {
         int index = findChromosome(targetChromosome, 0, pos.size()-1);
         assert(pos[index].chromosome == targetChromosome);
