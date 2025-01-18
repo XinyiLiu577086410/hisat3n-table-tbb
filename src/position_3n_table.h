@@ -191,30 +191,32 @@ public:
 class Positions{
 public:
     vector<Position*> refPositions; // the pool of all current reference position.
-    string chromosome; // current reference chromosome name.
-    long long int location; // current location (position) in reference chromosome.
-    char lastBase = 'X'; // the last base of reference line. this is for CG_only mode.
+    mutable vector<Position*> newRefPositions; // the pool of new reference position.
+    mutable string chromosome; // current reference chromosome name.
+    mutable long long int location; // current location (position) in reference chromosome.
+    mutable char lastBase = 'X'; // the last base of reference line. this is for CG_only mode.
     tbb::concurrent_queue<string*> linePool; // pool to store unprocessed SAM line.
     tbb::concurrent_queue<string*> freeLinePool; // pool to store free string pointer for SAM line.
-    tbb::concurrent_queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
+    mutable tbb::concurrent_queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
     tbb::concurrent_queue<Position*> outputPositionPool; // pool to store the reference position which is loaded and ready to output.
-    bool working;
+    volatile bool working;
     mutex mutex_;
     long long int refCoveredPosition; // this is the last position in reference chromosome we loaded in refPositions.
-    MappedFile refFile;
+    mutable long long int newRefCoveredPosition; // this is the last position in reference chromosome we loaded in newRefPositions.
+    mutable MappedFile refFile;
     vector<mutex*> workerLock; // one lock for one worker thread.
     int nThreads = 1;
-    ChromosomeFilePositions chromosomePos; // store the chromosome name and it's streamPos. To quickly find new chromosome in file.
+    mutable ChromosomeFilePositions chromosomePos; // store the chromosome name and it's streamPos. To quickly find new chromosome in file.
     bool addedChrName = false;
     bool removedChrName = false;
 
     Positions(string inputRefFileName, int inputNThreads, bool inputAddedChrName, bool inputRemovedChrName) 
-    : refFile(inputRefFileName)
+      : refFile(inputRefFileName),
+        working(true),
+        nThreads(inputNThreads),
+        addedChrName(inputAddedChrName),
+        removedChrName(inputRemovedChrName)
     {
-        working = true;
-        nThreads = inputNThreads;
-        addedChrName = inputAddedChrName;
-        removedChrName = inputRemovedChrName;
         for (int i = 0; i < nThreads; i++) {
             workerLock.push_back(new mutex);
         }
@@ -233,12 +235,43 @@ public:
     }
 
     /**
-     * given the target Position output the corresponding position index in refPositions.
+     * get a string pointer from freeLinePool, if freeLinePool is empty, make a new string pointer.
      */
-    int getIndex(long long int &targetPos) {
-        int firstPos = refPositions[0]->location;
-        return targetPos - firstPos;
+    void getFreeStringPointer(string*& newLine) {
+        if (freeLinePool.try_pop(newLine)) {
+            return;
+        } else {
+            newLine = new string();
+        }
     }
+
+    /**
+     * return the line to freeLinePool
+     */
+    void returnLine(string* line) {
+        line->clear();
+        freeLinePool.push(line);
+    }
+    
+    /**
+     * get a Position pointer from freePositionPool, if freePositionPool is empty, make a new Position pointer.
+     */
+    void getFreePosition(Position*& newPosition) const {
+        if (freePositionPool.try_pop(newPosition)) {
+            return;
+        } else {
+            newPosition = new Position();
+        }
+    }
+
+    /**
+     * return the position to freePositionPool.
+     */
+    void returnPosition(Position* pos) {
+        pos->initialize();
+        freePositionPool.push(pos);
+    }
+
 
     /**
      * given reference line (start with '>'), extract the chromosome information.
@@ -285,75 +318,8 @@ public:
         chromosome.clear();
     }
 
-    /**
-     * get a fasta line (not header), append the bases to positions.
-     */
-    void appendRefPosition(string& line) {
-        Position* newPos;
-        // check the base one by one
-        char* b;
-        for (int i = 0; i < line.size(); i++) {
-            getFreePosition(newPos);
-            newPos->set(chromosome, location+i);
-            b = &line[i];
-            if (CG_only) {
-                if (lastBase == 'C' && *b == 'G') {
-                    refPositions.back()->set('+');
-                    newPos->set('-');
-                }
-            } else {
-                if (*b == convertFrom) {
-                    newPos->set('+');
-                } else if (*b == convertFromComplement) {
-                    newPos->set('-');
-                }
-            }
-            refPositions.push_back(newPos);
-            lastBase = *b;
-        }
-        location += line.size();
-    }
 
-    /**
-     * if we can go through all the workerLock, that means no worker is appending new position.
-     */
-    void appendingFinished() {
-        for (int i = 0; i < nThreads; i++) {
-            workerLock[i]->lock();
-            workerLock[i]->unlock();
-        }
-    }
 
-    /**
-     * the output function for output thread.
-     */
-    void outputFunction(string outputFileName) {
-        ostream* out_ = &cout;
-        out_ = &cout;
-        ofstream tableFile;
-        if (!outputFileName.empty()) {
-            tableFile.open(outputFileName, ios_base::out);
-            out_ = &tableFile;
-        }
-
-        *out_ << "ref\tpos\tstrand\tconvertedBaseQualities\tconvertedBaseCount\tunconvertedBaseQualities\tunconvertedBaseCount\n";
-        Position* pos;
-        while (working) {
-            if (outputPositionPool.try_pop(pos)) {
-                *out_ << pos->chromosome << '\t'
-                          << to_string(pos->location) << '\t'
-                          << pos->strand << '\t'
-                          << pos->convertedQualities << '\t'
-                          << to_string(pos->convertedQualities.size()) << '\t'
-                          << pos->unconvertedQualities << '\t'
-                          << to_string(pos->unconvertedQualities.size()) << '\n';
-                returnPosition(pos);
-            } else {
-                this_thread::sleep_for (std::chrono::microseconds(1));
-            }
-        }
-        tableFile.close();
-    }
 
     /**
      * move the position which position smaller than refCoveredPosition - loadingBlockSize, output it.
@@ -398,15 +364,81 @@ public:
     }
 
     /**
+     * the output function for output thread.
+     */
+    void outputFunction(string outputFileName) {
+        ostream* out_ = &cout;
+        out_ = &cout;
+        ofstream tableFile;
+        if (!outputFileName.empty()) {
+            tableFile.open(outputFileName, ios_base::out);
+            out_ = &tableFile;
+        }
+
+        *out_ << "ref\tpos\tstrand\tconvertedBaseQualities\tconvertedBaseCount\tunconvertedBaseQualities\tunconvertedBaseCount\n";
+        Position* pos;
+        while (working) {
+            if (outputPositionPool.try_pop(pos)) {
+                *out_ << pos->chromosome << '\t'
+                          << to_string(pos->location) << '\t'
+                          << pos->strand << '\t'
+                          << pos->convertedQualities << '\t'
+                          << to_string(pos->convertedQualities.size()) << '\t'
+                          << pos->unconvertedQualities << '\t'
+                          << to_string(pos->unconvertedQualities.size()) << '\n';
+                returnPosition(pos);
+            } else {
+                this_thread::sleep_for (std::chrono::microseconds(1));
+            }
+        }
+        tableFile.close();
+    }
+
+    /**
+     * get a fasta line (not header), append the bases to positions.
+     */
+    void appendRefPosition(string& line) const {
+        Position* newPos;
+        // check the base one by one
+        char* b;
+        for (int i = 0; i < line.size(); i++) {
+            getFreePosition(newPos);
+            newPos->set(chromosome, location+i);
+            b = &line[i];
+            if (CG_only) {
+                if (lastBase == 'C' && *b == 'G') {
+                    // ! this could introduce a bug ?
+                    if (newRefPositions.empty()) {
+                        refPositions.back()->set('+');
+                    } else {
+                        newRefPositions.back()->set('+');
+                    }
+                    newPos->set('-');
+                }
+            } else {
+                if (*b == convertFrom) {
+                    newPos->set('+');
+                } else if (*b == convertFromComplement) {
+                    newPos->set('-');
+                }
+            }
+            newRefPositions.push_back(newPos);
+            lastBase = *b;
+        }
+        location += line.size();
+    }
+    
+    /**
      * initially load reference sequence for 2 million bp
      */
-    void loadNewChromosome(string targetChromosome) {
+    void loadNewChromosome(string targetChromosome) const {
         refFile.clear();
+        newRefPositions.clear();
         // find the start position in file based on chromosome name.
         size_t startPos = chromosomePos.getChromosomePosInRefFile(targetChromosome);
         chromosome = targetChromosome;
         refFile.seekg(startPos);
-        refCoveredPosition = 2 * loadingBlockSize;
+        newRefCoveredPosition = 2 * loadingBlockSize;
         string line;
         lastBase = 'X';
         location = 0;
@@ -421,7 +453,7 @@ public:
                     line[i] = toupper(line[i]);
                 }
                 appendRefPosition(line);
-                if (location >= refCoveredPosition) {
+                if (location >= newRefCoveredPosition) {
                     return;
                 }
             }
@@ -432,8 +464,9 @@ public:
      * load more Position (loadingBlockSize bp) to positions
      * if we meet next chromosome, return false. Else, return ture.
      */
-    void loadMore() {
-        refCoveredPosition += loadingBlockSize;
+    void loadMore() const {
+        newRefPositions.clear();
+        newRefCoveredPosition = refCoveredPosition + loadingBlockSize;
         string line;
         while (refFile.good()) {
             refFile.getline(&line);
@@ -448,13 +481,34 @@ public:
                 }
 
                 appendRefPosition(line);
-                if (location >= refCoveredPosition) {
+                if (location >= newRefCoveredPosition) {
                     return ;
                 }
             }
         }
     }
 
+    void appendNewRefPositionsToRefPositions() {
+        // for (int i = 0; i < newRefPositions.size(); i++) {
+        //     refPositions.push_back(newRefPositions[i]);
+        // }
+        #ifdef __cpp_lib_containers_ranges
+            refPositions.append_range(newRefPositions.begin(), newRefPositions.end());
+        #else
+            refPositions.insert(refPositions.end(), 
+                                newRefPositions.cbegin(), 
+                                newRefPositions.cend());
+        #endif
+        refCoveredPosition = newRefCoveredPosition;
+    }
+
+    /**
+     * given the target Position output the corresponding position index in refPositions.
+     */
+    int getIndex(long long int &targetPos) {
+        int firstPos = refPositions[0]->location;
+        return targetPos - firstPos;
+    }
 
     /**
      * add position information from Alignment into ref position.
@@ -485,44 +539,6 @@ public:
     }
 
     /**
-     * get a string pointer from freeLinePool, if freeLinePool is empty, make a new string pointer.
-     */
-    void getFreeStringPointer(string*& newLine) {
-        if (freeLinePool.try_pop(newLine)) {
-            return;
-        } else {
-            newLine = new string();
-        }
-    }
-
-    /**
-     * get a Position pointer from freePositionPool, if freePositionPool is empty, make a new Position pointer.
-     */
-    void getFreePosition(Position*& newPosition) {
-        if (freePositionPool.try_pop(newPosition)) {
-            return;
-        } else {
-            newPosition = new Position();
-        }
-    }
-
-    /**
-     * return the line to freeLinePool
-     */
-    void returnLine(string* line) {
-        line->clear();
-        freeLinePool.push(line);
-    }
-
-    /**
-     * return the position to freePositionPool.
-     */
-    void returnPosition(Position* pos) {
-        pos->initialize();
-        freePositionPool.push(pos);
-    }
-
-    /**
      * this is the working function.
      * it take the SAM line from linePool, parse it.
      */
@@ -546,6 +562,18 @@ public:
             workerLock[threadID]->unlock();
         }
     }
+   
+    /**
+     * if we can go through all the workerLock, that means no worker is appending new position.
+     * lxy : this is rediculous,,,,
+     */
+    void appendingFinished() {
+        for (int i = 0; i < nThreads; i++) {
+            workerLock[i]->lock();
+            workerLock[i]->unlock();
+        }
+    }
+
 };
 
 #endif //POSITION_3N_TABLE_H
