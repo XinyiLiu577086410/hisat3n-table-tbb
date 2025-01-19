@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <fstream>
 #include <mutex>
@@ -30,7 +31,7 @@
 #include "alignment_3n_table.h"
 #include <oneapi/tbb.h>
 
-
+// what can i say? 
 using namespace std;
 
 extern bool CG_only;
@@ -62,8 +63,9 @@ public:
  */
 class Position{
     mutex mutex_;
+    static const string emptyString;
 public:
-    string chromosome; // reference chromosome name
+    const string* chromosome; // reference chromosome name
     long long int location; // 1-based position
     char strand; // +(REF) or -(REF-RC)
     string convertedQualities; // each char is a mapping quality on this position for converted base.
@@ -72,7 +74,7 @@ public:
                               // readNameIDs is to make sure no read contribute 2 times in same position.
 
     void initialize() {
-        chromosome.clear();
+        chromosome = &emptyString;
         location = -1;
         strand = '?';
         convertedQualities.clear();
@@ -95,7 +97,7 @@ public:
      * set the chromosome, location (position), and strand information.
      */
 
-    void set (string& inputChr, long long int inputLoc) {
+    void set (const string* inputChr, long long int inputLoc) {
         chromosome = inputChr;
         location = inputLoc + 1;
     }
@@ -185,6 +187,8 @@ public:
     }
 };
 
+const string Position::emptyString = string("");
+
 /**
  * store all reference position in this class.
  */
@@ -193,11 +197,13 @@ public:
     vector<Position*> refPositions; // the pool of all current reference position.
     mutable vector<Position*> newRefPositions; // the pool of new reference position.
     mutable string chromosome; // current reference chromosome name.
+    mutable unordered_map<string, string> chromosomeNameStore; // store the chromosome name in reference file.
     mutable long long int location; // current location (position) in reference chromosome.
     mutable char lastBase = 'X'; // the last base of reference line. this is for CG_only mode.
     tbb::concurrent_queue<string*> linePool; // pool to store unprocessed SAM line.
     tbb::concurrent_queue<string*> freeLinePool; // pool to store free string pointer for SAM line.
-    mutable tbb::concurrent_queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
+    mutable queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
+    mutex freePositionPoolMutex;
     tbb::concurrent_queue<Position*> outputPositionPool; // pool to store the reference position which is loaded and ready to output.
     volatile bool working;
     mutex mutex_;
@@ -229,8 +235,9 @@ public:
             delete workerLock[i];
         }
         Position* pos;
-        while(freePositionPool.try_pop(pos)) {
-            delete pos;
+        while(!freePositionPool.empty()) {
+            delete freePositionPool.front();
+            freePositionPool.pop();
         }
     }
 
@@ -256,8 +263,11 @@ public:
     /**
      * get a Position pointer from freePositionPool, if freePositionPool is empty, make a new Position pointer.
      */
+    //! Must freePositionPoolMutex.lock() before calling this function.
     void getFreePosition(Position*& newPosition) const {
-        if (freePositionPool.try_pop(newPosition)) {
+        if (!freePositionPool.empty()) {
+            newPosition = freePositionPool.front();
+            freePositionPool.pop();
             return;
         } else {
             newPosition = new Position();
@@ -267,6 +277,7 @@ public:
     /**
      * return the position to freePositionPool.
      */
+    //! Must freePositionPoolMutex.lock() before calling this function.
     void returnPosition(Position* pos) {
         pos->initialize();
         freePositionPool.push(pos);
@@ -310,6 +321,7 @@ public:
             refFile.getline(&line);
             if (line.front() == '>') { // this line is chromosome name
                 chromosome = getChrName(line);
+                chromosomeNameStore[chromosome] = chromosome;
                 size_t currentPos = refFile.tellg();
                 chromosomePos.append(chromosome, currentPos);
             }
@@ -324,6 +336,8 @@ public:
     /**
      * move the position which position smaller than refCoveredPosition - loadingBlockSize, output it.
      */
+    //! Must freePositionPoolMutex.lock() before calling this function.
+    //! Because this function calls returnPosition() 
     void moveBlockToOutput() {
         if (refPositions.empty()) {
             return;
@@ -332,6 +346,7 @@ public:
         for (index = 0; index < refPositions.size(); index++) {
             if (refPositions[index]->location < refCoveredPosition - loadingBlockSize) {
                 if (refPositions[index]->empty() || refPositions[index]->strand == '?') {
+                    //! Be careful!!!
                     returnPosition(refPositions[index]);
                 } else {
                     outputPositionPool.push(refPositions[index]);
@@ -348,12 +363,15 @@ public:
     /**
      * move all the refPosition into output pool.
      */
+    //! Must freePositionPoolMutex.lock() before calling this function.
+    //! Because this function calls returnPosition() 
     void moveAllToOutput() {
         if (refPositions.empty()) {
             return;
         }
         for (int index = 0; index < refPositions.size(); index++) {
             if (refPositions[index]->empty() || refPositions[index]->strand == '?') {
+                //! Be careful!!!
                 returnPosition(refPositions[index]);
             } else {
                 vector<uniqueID>().swap(refPositions[index]->uniqueIDs);
@@ -379,14 +397,17 @@ public:
         Position* pos;
         while (working) {
             if (outputPositionPool.try_pop(pos)) {
-                *out_ << pos->chromosome << '\t'
+                *out_ << *( pos->chromosome ) << '\t'
                           << to_string(pos->location) << '\t'
                           << pos->strand << '\t'
                           << pos->convertedQualities << '\t'
                           << to_string(pos->convertedQualities.size()) << '\t'
                           << pos->unconvertedQualities << '\t'
                           << to_string(pos->unconvertedQualities.size()) << '\n';
+                freePositionPoolMutex.lock();
+                //! Be careful!!!
                 returnPosition(pos);
+                freePositionPoolMutex.unlock();
             } else {
                 this_thread::sleep_for (std::chrono::microseconds(1));
             }
@@ -397,13 +418,21 @@ public:
     /**
      * get a fasta line (not header), append the bases to positions.
      */
+    //! Must freePositionPoolMutex.lock() before calling this function.
+    //! Because this function calls getFreePosition() 
     void appendRefPosition(string& line) const {
         Position* newPos;
         // check the base one by one
         char* b;
+        if (chromosomeNameStore.find(chromosome) == chromosomeNameStore.end()) {
+            std::cerr << "Error: chromosome name not found in chromosomeNameStore." << std::endl;
+            throw 1;
+        }
+        auto chromosomePtr = &chromosomeNameStore[chromosome];
         for (int i = 0; i < line.size(); i++) {
+            //! Be careful!!!
             getFreePosition(newPos);
-            newPos->set(chromosome, location+i);
+            newPos->set(chromosomePtr, location+i);
             b = &line[i];
             if (CG_only) {
                 if (lastBase == 'C' && *b == 'G') {
@@ -431,6 +460,8 @@ public:
     /**
      * initially load reference sequence for 2 million bp
      */
+    //! Must freePositionPoolMutex.lock() before calling this function.
+    //! Because this function calls appendRefPosition(), which calls getFreePosition() 
     void loadNewChromosome(string targetChromosome) const {
         refFile.clear();
         newRefPositions.clear();
@@ -464,6 +495,8 @@ public:
      * load more Position (loadingBlockSize bp) to positions
      * if we meet next chromosome, return false. Else, return ture.
      */
+    //! Must freePositionPoolMutex.lock() before calling this function.
+    //! Because this function calls appendRefPosition(), which calls getFreePosition() 
     void loadMore() const {
         newRefPositions.clear();
         newRefCoveredPosition = refCoveredPosition + loadingBlockSize;

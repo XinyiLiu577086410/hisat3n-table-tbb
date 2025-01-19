@@ -304,20 +304,31 @@ int hisat_3n_table()
         // if the samChromosome is different than current positions' chromosome, finish all SAM line.
         // then load a new reference chromosome.
         if (samChromosome != positions->chromosome) {
+            // make the output thread pause
+            positions->freePositionPoolMutex.lock();
+            
+            // load new chromosome to a pool
             positions->loadNewChromosome(samChromosome);
             
             // wait all line is processed
             while (!positions->linePool.empty())
                 this_thread::sleep_for (std::chrono::microseconds(1));
             positions->appendingFinished();
-            
+            // now all workers are waiting, safe to move all positions to outputPool
             positions->moveAllToOutput();
+            // transfer new chromosome to current working pool
             positions->appendNewRefPositionsToRefPositions();
             reloadPos = loadingBlockSize;
             lastPos = 0;
+
+            // make the output thread continue
+            positions->freePositionPoolMutex.unlock();
         }
         // if the samPos is larger than reloadPos, load 1 loadingBlockSize bp in from reference.
         while (samPos > reloadPos) {
+            // make the output thread pause
+            positions->freePositionPoolMutex.lock();
+
             positions->loadMore();
             
             while (!positions->linePool.empty())
@@ -327,6 +338,9 @@ int hisat_3n_table()
             positions->moveBlockToOutput();
             positions->appendNewRefPositionsToRefPositions();
             reloadPos += loadingBlockSize;
+
+            // make the output thread continue
+            positions->freePositionPoolMutex.unlock();
         }
         if (lastPos > samPos) {
             cerr << "The input alignment file is not sorted. Please use sorted SAM file as alignment file." << endl;
@@ -350,8 +364,12 @@ int hisat_3n_table()
     }
     // make sure all workers finished their appending work.
     positions->appendingFinished();
+    
     // move all position to outputPool
+    positions->freePositionPoolMutex.lock();
     positions->moveAllToOutput();
+    positions->freePositionPoolMutex.unlock();
+    
     // wait until outputPool is empty
     while (!positions->outputPositionPool.empty()) {
         this_thread::sleep_for (std::chrono::microseconds(100));
