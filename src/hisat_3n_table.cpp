@@ -304,24 +304,28 @@ int hisat_3n_table()
         // if the samChromosome is different than current positions' chromosome, finish all SAM line.
         // then load a new reference chromosome.
         if (samChromosome != positions->chromosome) {
-            // wait all line is processed
-            while (!positions->linePool.empty() || positions->outputPositionPool.unsafe_size() > 100000) {
-                this_thread::sleep_for (std::chrono::microseconds(1));
-            }
-            positions->appendingFinished();
-            positions->moveAllToOutput();
             positions->loadNewChromosome(samChromosome);
+            
+            // wait all line is processed
+            while (!positions->linePool.empty())
+                this_thread::sleep_for (std::chrono::microseconds(1));
+            positions->appendingFinished();
+            
+            positions->moveAllToOutput();
+            positions->appendNewRefPositionsToRefPositions();
             reloadPos = loadingBlockSize;
             lastPos = 0;
         }
         // if the samPos is larger than reloadPos, load 1 loadingBlockSize bp in from reference.
         while (samPos > reloadPos) {
-            while (!positions->linePool.empty() || positions->outputPositionPool.unsafe_size() > 100000) {
-                this_thread::sleep_for (std::chrono::microseconds(1));
-            }
-            positions->appendingFinished();
-            positions->moveBlockToOutput();
             positions->loadMore();
+            
+            while (!positions->linePool.empty())
+                this_thread::sleep_for (std::chrono::microseconds(1));
+            positions->appendingFinished();
+            
+            positions->moveBlockToOutput();
+            positions->appendNewRefPositionsToRefPositions();
             reloadPos += loadingBlockSize;
         }
         if (lastPos > samPos) {

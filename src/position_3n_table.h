@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <fstream>
 #include <mutex>
@@ -30,7 +31,7 @@
 #include "alignment_3n_table.h"
 #include <oneapi/tbb.h>
 
-
+// what can i say? 
 using namespace std;
 
 extern bool CG_only;
@@ -62,8 +63,9 @@ public:
  */
 class Position{
     mutex mutex_;
+    static const string emptyString;
 public:
-    string chromosome; // reference chromosome name
+    const string* chromosome; // reference chromosome name
     long long int location; // 1-based position
     char strand; // +(REF) or -(REF-RC)
     string convertedQualities; // each char is a mapping quality on this position for converted base.
@@ -72,7 +74,7 @@ public:
                               // readNameIDs is to make sure no read contribute 2 times in same position.
 
     void initialize() {
-        chromosome.clear();
+        chromosome = &emptyString;
         location = -1;
         strand = '?';
         convertedQualities.clear();
@@ -95,7 +97,7 @@ public:
      * set the chromosome, location (position), and strand information.
      */
 
-    void set (string& inputChr, long long int inputLoc) {
+    void set (const string* inputChr, long long int inputLoc) {
         chromosome = inputChr;
         location = inputLoc + 1;
     }
@@ -185,26 +187,31 @@ public:
     }
 };
 
+const string Position::emptyString = string("");
+
 /**
  * store all reference position in this class.
  */
 class Positions{
 public:
     vector<Position*> refPositions; // the pool of all current reference position.
-    string chromosome; // current reference chromosome name.
-    long long int location; // current location (position) in reference chromosome.
-    char lastBase = 'X'; // the last base of reference line. this is for CG_only mode.
+    mutable vector<Position*> newRefPositions; // the pool of new reference position.
+    mutable string chromosome; // current reference chromosome name.
+    mutable unordered_map<string, string> chromosomeNameStore; // store the chromosome name in reference file.
+    mutable long long int location; // current location (position) in reference chromosome.
+    mutable char lastBase = 'X'; // the last base of reference line. this is for CG_only mode.
     tbb::concurrent_queue<string*> linePool; // pool to store unprocessed SAM line.
     tbb::concurrent_queue<string*> freeLinePool; // pool to store free string pointer for SAM line.
-    tbb::concurrent_queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
+    mutable tbb::concurrent_queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
     tbb::concurrent_queue<Position*> outputPositionPool; // pool to store the reference position which is loaded and ready to output.
-    bool working;
+    volatile bool working;
     mutex mutex_;
     long long int refCoveredPosition; // this is the last position in reference chromosome we loaded in refPositions.
-    MappedFile refFile;
+    mutable long long int newRefCoveredPosition; // this is the last position in reference chromosome we loaded in newRefPositions.
+    mutable MappedFile refFile;
     vector<mutex*> workerLock; // one lock for one worker thread.
     int nThreads = 1;
-    ChromosomeFilePositions chromosomePos; // store the chromosome name and it's streamPos. To quickly find new chromosome in file.
+    mutable ChromosomeFilePositions chromosomePos; // store the chromosome name and it's streamPos. To quickly find new chromosome in file.
     bool addedChrName = false;
     bool removedChrName = false;
 
@@ -254,7 +261,7 @@ public:
     /**
      * get a Position pointer from freePositionPool, if freePositionPool is empty, make a new Position pointer.
      */
-    void getFreePosition(Position*& newPosition) {
+    void getFreePosition(Position*& newPosition) const {
         if (freePositionPool.try_pop(newPosition)) {
             return;
         } else {
@@ -308,6 +315,7 @@ public:
             refFile.getline(&line);
             if (line.front() == '>') { // this line is chromosome name
                 chromosome = getChrName(line);
+                chromosomeNameStore[chromosome] = chromosome;
                 size_t currentPos = refFile.tellg();
                 chromosomePos.append(chromosome, currentPos);
             }
@@ -377,7 +385,7 @@ public:
         Position* pos;
         while (working) {
             if (outputPositionPool.try_pop(pos)) {
-                *out_ << pos->chromosome << '\t'
+                *out_ << *( pos->chromosome ) << '\t'
                           << to_string(pos->location) << '\t'
                           << pos->strand << '\t'
                           << pos->convertedQualities << '\t'
@@ -395,17 +403,27 @@ public:
     /**
      * get a fasta line (not header), append the bases to positions.
      */
-    void appendRefPosition(string& line) {
+    void appendRefPosition(string& line) const {
         Position* newPos;
         // check the base one by one
         char* b;
+        if (chromosomeNameStore.find(chromosome) == chromosomeNameStore.end()) {
+            std::cerr << "Error: chromosome name not found in chromosomeNameStore." << std::endl;
+            throw 1;
+        }
+        auto chromosomePtr = &chromosomeNameStore[chromosome];
         for (int i = 0; i < line.size(); i++) {
             getFreePosition(newPos);
-            newPos->set(chromosome, location+i);
+            newPos->set(chromosomePtr, location+i);
             b = &line[i];
             if (CG_only) {
                 if (lastBase == 'C' && *b == 'G') {
-                    refPositions.back()->set('+');
+                    // ! this could introduce a bug ?
+                    if (newRefPositions.empty()) {
+                        refPositions.back()->set('+');
+                    } else {
+                        newRefPositions.back()->set('+');
+                    }
                     newPos->set('-');
                 }
             } else {
@@ -415,7 +433,7 @@ public:
                     newPos->set('-');
                 }
             }
-            refPositions.push_back(newPos);
+            newRefPositions.push_back(newPos);
             lastBase = *b;
         }
         location += line.size();
@@ -424,13 +442,14 @@ public:
     /**
      * initially load reference sequence for 2 million bp
      */
-    void loadNewChromosome(string targetChromosome) {
+    void loadNewChromosome(string targetChromosome) const {
         refFile.clear();
+        newRefPositions.clear();
         // find the start position in file based on chromosome name.
         size_t startPos = chromosomePos.getChromosomePosInRefFile(targetChromosome);
         chromosome = targetChromosome;
         refFile.seekg(startPos);
-        refCoveredPosition = 2 * loadingBlockSize;
+        newRefCoveredPosition = 2 * loadingBlockSize;
         string line;
         lastBase = 'X';
         location = 0;
@@ -445,7 +464,7 @@ public:
                     line[i] = toupper(line[i]);
                 }
                 appendRefPosition(line);
-                if (location >= refCoveredPosition) {
+                if (location >= newRefCoveredPosition) {
                     return;
                 }
             }
@@ -456,8 +475,9 @@ public:
      * load more Position (loadingBlockSize bp) to positions
      * if we meet next chromosome, return false. Else, return ture.
      */
-    void loadMore() {
-        refCoveredPosition += loadingBlockSize;
+    void loadMore() const {
+        newRefPositions.clear();
+        newRefCoveredPosition = refCoveredPosition + loadingBlockSize;
         string line;
         while (refFile.good()) {
             refFile.getline(&line);
@@ -472,11 +492,25 @@ public:
                 }
 
                 appendRefPosition(line);
-                if (location >= refCoveredPosition) {
+                if (location >= newRefCoveredPosition) {
                     return ;
                 }
             }
         }
+    }
+
+    void appendNewRefPositionsToRefPositions() {
+        // for (int i = 0; i < newRefPositions.size(); i++) {
+        //     refPositions.push_back(newRefPositions[i]);
+        // }
+        #ifdef __cpp_lib_containers_ranges
+            refPositions.append_range(newRefPositions.begin(), newRefPositions.end());
+        #else
+            refPositions.insert(refPositions.end(), 
+                                newRefPositions.cbegin(), 
+                                newRefPositions.cend());
+        #endif
+        refCoveredPosition = newRefCoveredPosition;
     }
 
     /**
