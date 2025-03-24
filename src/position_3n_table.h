@@ -99,7 +99,8 @@ public:
      * return true if there is mapping information in this reference position.
      */
     bool empty() {
-        return (convertedQualities == nullptr) && (unconvertedQualities == nullptr);
+        return (  convertedQualities == nullptr ||   convertedQualities->size() == 0)
+            && (unconvertedQualities == nullptr || unconvertedQualities->size() == 0);
     }
 
     /**
