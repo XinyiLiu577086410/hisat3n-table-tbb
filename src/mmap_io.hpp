@@ -53,11 +53,15 @@ struct MappedFile {
 
 
   bool getline(std::string *line) {
-    long long int count = sz_ - (ptr_ - begin_);
-    assert(count >= 0);
-    char *end = static_cast<char *>(memchr(ptr_, '\n', size_t(count)));
-    if (end == nullptr)
+    if (!good())
       return false;
+    size_t count = sz_ - (ptr_ - begin_);
+    char *end = static_cast<char *>(memchr(ptr_, '\n', count));
+    if (end == nullptr) {
+      *line = std::string(ptr_, count);
+      ptr_ += count;
+      return true;
+    }
     *line = std::string(ptr_, end - ptr_);
     ptr_ = end + 1;
     return true;
