@@ -270,11 +270,13 @@ int hisat_3n_table()
     */
     MappedFile alignmentFile(alignmentFileName);
 
+    int poolIdx;
     string* line; // temporary string to get SAM line.
     string samChromosome; // the chromosome name of current SAM line.
     long long int samPos; // the position of current SAM line.
     long long int reloadPos; // the position in reference that we need to reload.
     long long int lastPos = 0; // the position on last SAM line. compare lastPos with samPos to make sure the SAM is sorted.
+    long long int lineCounter = 0;
 
     while (alignmentFile.good()) {
         positions->getFreeStringPointer(line);
@@ -311,7 +313,7 @@ int hisat_3n_table()
             positions->loadNewChromosome(samChromosome);
             
             // wait all line is processed
-            while (!positions->linePool.empty())
+            while (!positions->areLinePoolsEmpty())
                 this_thread::sleep_for (std::chrono::microseconds(1));
             positions->appendingFinished();
             // now all workers are waiting, safe to move all positions to outputPool
@@ -331,7 +333,7 @@ int hisat_3n_table()
 
             positions->loadMore();
             
-            while (!positions->linePool.empty())
+            while (!positions->areLinePoolsEmpty())
                 this_thread::sleep_for (std::chrono::microseconds(1));
             positions->appendingFinished();
             
@@ -346,7 +348,11 @@ int hisat_3n_table()
             cerr << "The input alignment file is not sorted. Please use sorted SAM file as alignment file." << endl;
             throw 1;
         }
-        positions->linePool.push(line);
+
+        poolIdx = lineCounter % nThreads;
+        positions->linePools[poolIdx].push(line);
+        lineCounter++;
+
         lastPos = samPos;
     }
     //}
@@ -359,7 +365,7 @@ int hisat_3n_table()
     // prepare to close everything.
 
     // make sure linePool is empty
-    while (!positions->linePool.empty()) {
+    while (!positions->areLinePoolsEmpty()) {
         this_thread::sleep_for (std::chrono::microseconds(100));
     }
     // make sure all workers finished their appending work.

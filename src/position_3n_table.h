@@ -208,6 +208,7 @@ public:
 };
 
 const string Position::emptyString = string("");
+typedef tbb::concurrent_queue<string*> t_str_queue;
 
 /**
  * store all reference position in this class.
@@ -220,8 +221,8 @@ public:
     mutable unordered_map<string, string> chromosomeNameStore; // store the chromosome name in reference file.
     mutable long long int location; // current location (position) in reference chromosome.
     mutable char lastBase = 'X'; // the last base of reference line. this is for CG_only mode.
-    tbb::concurrent_queue<string*> linePool; // pool to store unprocessed SAM line.
-    tbb::concurrent_queue<string*> freeLinePool; // pool to store free string pointer for SAM line.
+    vector<t_str_queue> linePools; // vector of line pools for each thread
+    t_str_queue freeLinePool; // pool to store free string pointer for SAM line.
     mutable queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
     mutex freePositionPoolMutex;
     tbb::concurrent_queue<Position*> outputPositionPool; // pool to store the reference position which is loaded and ready to output.
@@ -245,8 +246,8 @@ public:
     {
         for (int i = 0; i < nThreads; i++) {
             workerLock.push_back(new mutex);
+            linePools.push_back(t_str_queue());
         }
-        // refFile.open(inputRefFileName, ios_base::in);
         LoadChromosomeNamesPos();
     }
 
@@ -254,11 +255,28 @@ public:
         for (int i = 0; i < workerLock.size(); i++) {
             delete workerLock[i];
         }
+
+        string* line;
+        for (auto& pool : linePools) {
+            while(pool.try_pop(line)) {
+                delete line;
+            }
+        }
+
         Position* pos;
         while(!freePositionPool.empty()) {
             delete freePositionPool.front();
             freePositionPool.pop();
         }
+    }
+
+    bool areLinePoolsEmpty() {
+        for (const auto& pool : linePools) {
+            if (!pool.empty()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -601,7 +619,7 @@ public:
 
         while (working) {
             workerLock[threadID]->lock();
-            if(!linePool.try_pop(line)) {
+            if(!linePools[threadID].try_pop(line)) {
                 workerLock[threadID]->unlock();
                 this_thread::sleep_for (std::chrono::nanoseconds(200));
                 continue;
