@@ -270,7 +270,6 @@ int hisat_3n_table()
     */
     MappedFile alignmentFile(alignmentFileName);
 
-    int poolIdx;
     string* line; // temporary string to get SAM line.
     string samChromosome; // the chromosome name of current SAM line.
     long long int samPos; // the position of current SAM line.
@@ -313,7 +312,7 @@ int hisat_3n_table()
             positions->loadNewChromosome(samChromosome);
             
             // wait all line is processed
-            while (!positions->areLinePoolsEmpty())
+            while (!positions->linePoolsEmpty())
                 this_thread::sleep_for (std::chrono::microseconds(1));
             positions->appendingFinished();
             // now all workers are waiting, safe to move all positions to outputPool
@@ -333,7 +332,7 @@ int hisat_3n_table()
 
             positions->loadMore();
             
-            while (!positions->areLinePoolsEmpty())
+            while (!positions->linePoolsEmpty())
                 this_thread::sleep_for (std::chrono::microseconds(1));
             positions->appendingFinished();
             
@@ -349,8 +348,7 @@ int hisat_3n_table()
             throw 1;
         }
 
-        poolIdx = lineCounter % nThreads;
-        positions->linePools[poolIdx].push(line);
+        positions->linePools[lineCounter % nThreads].push(line);
         lineCounter++;
 
         lastPos = samPos;
@@ -365,7 +363,7 @@ int hisat_3n_table()
     // prepare to close everything.
 
     // make sure linePool is empty
-    while (!positions->areLinePoolsEmpty()) {
+    while (!positions->linePoolsEmpty()) {
         this_thread::sleep_for (std::chrono::microseconds(100));
     }
     // make sure all workers finished their appending work.

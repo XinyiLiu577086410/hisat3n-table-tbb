@@ -208,7 +208,7 @@ public:
 };
 
 const string Position::emptyString = string("");
-typedef tbb::concurrent_queue<string*> t_str_queue;
+typedef tbb::concurrent_queue<string*> linePool_t;
 
 /**
  * store all reference position in this class.
@@ -221,8 +221,8 @@ public:
     mutable unordered_map<string, string> chromosomeNameStore; // store the chromosome name in reference file.
     mutable long long int location; // current location (position) in reference chromosome.
     mutable char lastBase = 'X'; // the last base of reference line. this is for CG_only mode.
-    vector<t_str_queue> linePools; // vector of line pools for each thread
-    t_str_queue freeLinePool; // pool to store free string pointer for SAM line.
+    vector<linePool_t> linePools; // vector of line pools for each thread
+    tbb::concurrent_queue<string*> freeLinePool; // pool to store free string pointer for SAM line.
     mutable queue<Position*> freePositionPool; // pool to store free position pointer for reference position.
     mutex freePositionPoolMutex;
     tbb::concurrent_queue<Position*> outputPositionPool; // pool to store the reference position which is loaded and ready to output.
@@ -246,7 +246,7 @@ public:
     {
         for (int i = 0; i < nThreads; i++) {
             workerLock.push_back(new mutex);
-            linePools.push_back(t_str_queue());
+            linePools.push_back(linePool_t());
         }
         LoadChromosomeNamesPos();
     }
@@ -270,7 +270,7 @@ public:
         }
     }
 
-    bool areLinePoolsEmpty() {
+    bool linePoolsEmpty() {
         for (const auto& pool : linePools) {
             if (!pool.empty()) {
                 return false;
