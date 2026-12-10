@@ -61,7 +61,6 @@ preserving original commit authorship:
 
 Related team work **not** included here: `umicollapse-rs` (a Rust UMI-dedup
 rewrite by yyx) and the Snakemake workflow — see the companion repository
-`ASC25-m5C-Pipeline`. A separate SIMD optimization of the aligner side
-(`gfm.h`/`reference.cpp`) by HIkaede is also not part of this tool.
+`ASC25-m5C-Pipeline`.
 
 License: GPLv3 (following upstream HISAT2).
